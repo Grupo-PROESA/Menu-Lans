@@ -1,6 +1,7 @@
 // Pruebas de firestore.rules con el emulador.
 // Correr: cd tests && npm install && npm test   (necesita Java para el emulador)
 const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { initializeTestEnvironment, assertSucceeds, assertFails } = require('@firebase/rules-unit-testing');
@@ -133,4 +134,75 @@ test('PIN incorrecto no crea sesion ni da acceso', async () => {
   const db = anon();
   await assertFails(setDoc(doc(db, 'admin_sessions/anon_1'), { pin: '000000', level: 'super', createdAt: serverTimestamp() }));
   await assertFails(getDocs(collection(db, 'pedidos')));
+});
+
+// --- Menu: mes del primer dia y cruce de mes/anio (7 dic 2026) ---
+const SEMANA_DIAS = ['Lunes', 'Martes', 'Miercoles', 'Jueves', 'Viernes'];
+// Menu de L-V que empieza en la fecha 'AAAA-MM-DD' (lunes); mes/anio del primer dia, como lo arma la pagina
+function menuSemana(inicio, cambios = {}) {
+  const ini = new Date(inicio + 'T12:00:00Z');
+  return {
+    mes: MESES[ini.getUTCMonth()], mesNum: ini.getUTCMonth() + 1, anio: ini.getUTCFullYear(), semana: 1,
+    dias: SEMANA_DIAS.map((dia, i) => {
+      const d = new Date(ini); d.setUTCDate(d.getUTCDate() + i);
+      return { dia, fecha: d.getUTCDate(), entrada: 'Sopa', platoFuerte: 'Pollo', postre: 'Fruta' };
+    }),
+    ...cambios,
+  };
+}
+// Proximo lunes cuya semana cruza de mes (o de anio, con soloDiciembre)
+function proximoLunesQueCruza(soloDiciembre = false) {
+  const d = new Date(lunes);
+  while (!(d.getUTCDate() >= 27 && (!soloDiciembre || d.getUTCMonth() === 11))) d.setUTCDate(d.getUTCDate() + 7);
+  return d.toISOString().slice(0, 10);
+}
+const antesDe = (iso) => Date.now() < new Date(iso).getTime();
+
+test('admin guarda un menu que cruza de mes y otro que cruza de anio', async () => {
+  const db = await adminDb('admin', ADMIN_PIN);
+  await assertSucceeds(setDoc(doc(db, 'config/menu'), menuSemana(proximoLunesQueCruza())));
+  await assertSucceeds(setDoc(doc(db, 'config/menu'), menuSemana(proximoLunesQueCruza(true))));
+});
+
+test('semana 28 dic 2026: el menu de Diciembre 2026 con Viernes 1 (enero 2027) se guarda', { skip: !antesDe('2027-01-04T00:00:00Z') && 'ya paso esa semana' }, async () => {
+  const db = await adminDb('admin', ADMIN_PIN);
+  const m = menuSemana('2026-12-28');
+  assert.deepEqual([m.mes, m.anio, m.dias.map(d => d.fecha)], ['Diciembre', 2026, [28, 29, 30, 31, 1]]);
+  await assertSucceeds(setDoc(doc(db, 'config/menu'), m));
+  // Mal capturado: Enero 2027 o Diciembre 2027 -> el 28 no es lunes
+  await assertFails(setDoc(doc(db, 'config/menu'), menuSemana('2026-12-28', { mes: 'Enero', mesNum: 1, anio: 2027 })));
+  await assertFails(setDoc(doc(db, 'config/menu'), menuSemana('2026-12-28', { anio: 2027 })));
+});
+
+test('semana 28 dic 2026: el empleado pide el viernes 1 de enero', { skip: !antesDe('2026-12-28T00:00:00Z') && 'ya empezo esa semana' }, async () => {
+  const S = '2026-12-28';
+  await env.withSecurityRulesDisabled(async (ctx) => { await setDoc(doc(ctx.firestore(), 'config/menu'), menuSemana(S)); });
+  const p = pedido('123', { semana: S, detalle: { Jueves: 1, Viernes: 1 }, opciones: {}, horarios: { Jueves: '13:00', Viernes: '13:00' } });
+  await assertSucceeds(setDoc(doc(emp('123'), `pedidos/${S}_123`), p));
+  await assertSucceeds(deleteDoc(doc(emp('123'), `pedidos/${S}_123`)));
+  // La semana se identifica por su primer dia; '2027-12-28' no es la del menu
+  await assertFails(setDoc(doc(emp('123'), `pedidos/2027-12-28_123`), Object.assign({}, p, { semana: '2027-12-28' })));
+});
+
+test('se rechaza un menu con el mes mal capturado (lo que paso el 30 nov y el 7 dic 2026)', async () => {
+  const db = await adminDb('admin', ADMIN_PIN);
+  // 30 nov 2026 guardado como "Diciembre": el 30 dic es miercoles, no lunes
+  await assertFails(setDoc(doc(db, 'config/menu'), menuSemana('2026-11-30', { mes: 'Diciembre', mesNum: 12 })));
+  // 7 dic 2026 guardado como "Noviembre": el 7 nov es sabado
+  await assertFails(setDoc(doc(db, 'config/menu'), menuSemana('2026-12-07', { mes: 'Noviembre', mesNum: 11 })));
+  // El nombre del mes no coincide con mesNum
+  const bien = menuSemana(proximoLunesQueCruza());
+  await assertFails(setDoc(doc(db, 'config/menu'), Object.assign({}, bien, { mes: MESES[bien.mesNum % 12] })));
+  // Una semana que ya paso
+  await assertFails(setDoc(doc(db, 'config/menu'), menuSemana('2026-11-23')));
+  // Sin mesNum (formato viejo) ya no se acepta al guardar
+  const { mesNum, ...sinMesNum } = bien;
+  await assertFails(setDoc(doc(db, 'config/menu'), sinMesNum));
+  // El bueno si
+  await assertSucceeds(setDoc(doc(db, 'config/menu'), bien));
+});
+
+test('semana 30 nov 2026: Noviembre con Lunes 30 y Martes 1 (de diciembre) es valido si no ha pasado', { skip: !antesDe('2026-12-07T00:00:00Z') && 'ya paso esa semana (lo cubre la prueba de la pagina)' }, async () => {
+  const db = await adminDb('admin', ADMIN_PIN);
+  await assertSucceeds(setDoc(doc(db, 'config/menu'), menuSemana('2026-11-30')));
 });

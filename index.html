@@ -748,23 +748,15 @@ body {
     <h4>Datos de la Semana</h4>
     <div class="form-row">
       <div class="form-group">
-        <label>Mes</label>
-        <select id="adminMes">
-          <option>Enero</option><option>Febrero</option><option>Marzo</option>
-          <option>Abril</option><option>Mayo</option><option>Junio</option>
-          <option>Julio</option><option>Agosto</option><option>Septiembre</option>
-          <option>Octubre</option><option>Noviembre</option><option>Diciembre</option>
-        </select>
+        <label>Fecha del primer dia (normalmente el lunes)</label>
+        <input type="date" id="adminInicio" onchange="actualizarFechasMenu()" />
       </div>
-      <div class="form-group">
+      <div class="form-group" style="max-width:120px">
         <label>Semana #</label>
         <input type="number" id="adminSemana" min="1" max="5" value="1" />
       </div>
-      <div class="form-group">
-        <label>Año</label>
-        <input type="number" id="adminAnio" min="2024" max="2035" value="2026" />
-      </div>
     </div>
+    <div id="adminMesInfo" style="font-size:0.85rem;color:var(--muted);margin-top:4px;"></div>
   </div>
 
   <div class="admin-form-section">
@@ -1267,6 +1259,7 @@ let adminVisible = false;
 let menuPublicado = false;   // true solo si config/menu existe en Firestore
 let menuCarouselReady = false;
 
+// --- FECHAS DEL MENU (inicio: las pruebas de tests/fechas-menu.test.js cargan este bloque) ---
 const MONTH_NAMES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 const DAY_NAMES = ['Domingo','Lunes','Martes','Miercoles','Jueves','Viernes','Sabado'];
 
@@ -1298,6 +1291,54 @@ function fechaDiaSemana(semana, dia) {
   const x = new Date(ini); x.setDate(ini.getDate() + (dow - ini.getDay() + 7) % 7);
   return x;
 }
+// Regla (7 dic 2026): el mes y el anio del menu son los de su primer dia. Un dia con numero menor
+// que el del primer dia es del mes siguiente; si el menu es de diciembre, ese dia es de enero del
+// anio siguiente (new Date(anio, 12, d) ya da enero de anio+1).
+function mesIdxMenu(m) {
+  if (!m) return -1;
+  return m.mesNum ? m.mesNum - 1 : MONTH_NAMES.indexOf(m.mes);
+}
+// Fecha real (Date a las 00:00) de un dia del menu { dia, fecha }
+function fechaDiaMenu(m, d) {
+  const mesIdx = mesIdxMenu(m);
+  if (!d || mesIdx < 0 || !m.anio || !Array.isArray(m.dias) || !m.dias.length) return null;
+  const primero = m.dias[0].fecha;
+  return new Date(m.anio, d.fecha < primero ? mesIdx + 1 : mesIdx, d.fecha);
+}
+// Nombre del mes en que cae un dia del menu (para "1 de Enero")
+function mesDelDiaMenu(m, d) {
+  const f = fechaDiaMenu(m, d);
+  return f ? MONTH_NAMES[f.getMonth()] : (m && m.mes) || '';
+}
+// El admin elige la fecha del primer dia; mes, mesNum, anio y el numero de cada dia salen de ahi
+function datosMesMenu(inicioIso) {
+  const f = fechaDeIso(inicioIso);
+  return { mes: MONTH_NAMES[f.getMonth()], mesNum: f.getMonth() + 1, anio: f.getFullYear() };
+}
+function fechasDiasMenu(inicioIso, nombres) {
+  return nombres.map(dia => { const f = fechaDiaSemana(inicioIso, dia); return f ? f.getDate() : null; });
+}
+// Valida la semana del menu antes de guardar. Devuelve '' si esta bien o el aviso para el admin.
+function validarSemanaMenu(inicioIso, nombres, hoy) {
+  if (!inicioIso || !/^\d{4}-\d{2}-\d{2}$/.test(inicioIso)) return 'Elige la fecha del primer dia del menu.';
+  if (!nombres.length) return 'Agrega al menos un dia.';
+  const ini = fechaDeIso(inicioIso);
+  const fmt = (f) => `${DAY_NAMES[f.getDay()]} ${f.getDate()} de ${MONTH_NAMES[f.getMonth()]} de ${f.getFullYear()}`;
+  if (DAY_NAMES[ini.getDay()] !== nombres[0]) {
+    return `El ${ini.getDate()} de ${MONTH_NAMES[ini.getMonth()]} de ${ini.getFullYear()} es ${DAY_NAMES[ini.getDay()]}, no ${nombres[0]}. Revisa la fecha del primer dia.`;
+  }
+  const fechas = nombres.map(dia => fechaDiaSemana(inicioIso, dia));
+  for (let i = 1; i < fechas.length; i++) {
+    if (!fechas[i] || fechas[i] <= fechas[i - 1]) return 'Los dias deben ir en orden (Lunes, Martes, ...) y sin repetirse.';
+  }
+  const h = new Date(hoy); h.setHours(0, 0, 0, 0);
+  const ultimo = fechas[fechas.length - 1];
+  if (ultimo < h) return `Esa semana ya paso (termina el ${fmt(ultimo)}). Revisa la fecha del primer dia.`;
+  const limite = new Date(h); limite.setDate(h.getDate() + 35);
+  if (ini > limite) return `El menu empieza el ${fmt(ini)}, en mas de un mes. Revisa la fecha del primer dia.`;
+  return '';
+}
+// --- FECHAS DEL MENU (fin) ---
 function pedidoPath(semana, numEmp) { return `pedidos/${semana}_${orderDocId(numEmp)}`; }
 
 function normEmp(num) { return (num || '').toString().trim().toUpperCase().replace(/^0+(?=.)/, ''); }
@@ -1494,16 +1535,6 @@ async function saveCortesias() { return fsWrite('config/cortesias', { items: cor
 // ============================================================
 //  RENDER MENU
 // ============================================================
-function getDisplayMonth(fechaNum, menu) {
-  if (!menu.dias || menu.dias.length < 2) return menu.mes;
-  const firstDate = menu.dias[0].fecha;
-  if (fechaNum < firstDate) {
-    const idx = MONTH_NAMES.indexOf(menu.mes);
-    return idx >= 0 && idx < 11 ? MONTH_NAMES[idx + 1] : menu.mes;
-  }
-  return menu.mes;
-}
-
 function renderMenu() {
   if (!menuPublicado && !adminVisible) {
     document.getElementById('menuInfo').innerHTML = '<span class="badge">Servicio 12:30 - 17:30</span>';
@@ -1541,7 +1572,7 @@ function renderMenu() {
     if (yaPedido || passed) quantities[i] = 0;
     // En un dia ya pedido el platillo no se cambia aqui: al tocarlo se explica como quitarlo
     const clic = (fn) => yaPedido ? 'avisoYaPedido()' : fn;
-    const mesLargo = getDisplayMonth(d.fecha, menuData);
+    const mesLargo = mesDelDiaMenu(menuData, d);
     const mesCorto = MES_CORTO[MONTH_NAMES.indexOf(mesLargo)] || mesLargo;
 
     const card = document.createElement('div');
@@ -1954,9 +1985,7 @@ setInterval(() => {
 // Devuelve la fecha (Date) del primer dia del menu publicado, o null
 function fechaInicioMenu() {
   if (!menuPublicado || !menuData.dias || !menuData.dias.length) return null;
-  const mesIdx = MONTH_NAMES.indexOf(menuData.mes);
-  if (mesIdx === -1) return null;
-  return new Date(menuData.anio, mesIdx, menuData.dias[0].fecha);
+  return fechaDiaMenu(menuData, menuData.dias[0]);
 }
 function avisoMenuProximaSemana() {
   const el = document.getElementById('adminAvisoMenu');
@@ -1975,12 +2004,30 @@ function avisoMenuProximaSemana() {
 
 function populateAdminForm() {
   avisoMenuProximaSemana();
-  document.getElementById('adminMes').value = menuData.mes;
+  document.getElementById('adminInicio').value = semanaDeMenu(menuData) || '';
   document.getElementById('adminSemana').value = menuData.semana;
-  document.getElementById('adminAnio').value = menuData.anio;
   const c = document.getElementById('daysFormContainer');
   c.innerHTML = '';
   menuData.dias.forEach(d => addDayForm(d));
+  actualizarFechasMenu();
+}
+
+// El mes, el anio y el numero de cada dia ya no se capturan: salen de la fecha del primer dia.
+// Asi no se puede guardar un mes equivocado (pasó el 30 nov y el 7 dic de 2026).
+function actualizarFechasMenu() {
+  const inicio = document.getElementById('adminInicio').value;
+  const cards = [...document.querySelectorAll('.day-form-card')];
+  const nombres = cards.map(card => card.querySelector('.df-dia').value);
+  const fechas = inicio ? fechasDiasMenu(inicio, nombres) : nombres.map(() => null);
+  cards.forEach((card, i) => {
+    card.querySelector('.df-fecha').value = fechas[i] || '';
+    card.querySelector('.day-form-header h5').textContent = `${nombres[i]} ${fechas[i] || ''}`;
+  });
+  const info = document.getElementById('adminMesInfo');
+  if (!inicio) { info.textContent = 'Elige la fecha del primer dia del menu.'; return; }
+  const { mes, anio } = datosMesMenu(inicio);
+  const aviso = validarSemanaMenu(inicio, nombres, new Date());
+  info.innerHTML = `Menu de <strong>${esc(mes)} ${esc(anio)}</strong>` + (aviso ? ` &mdash; <span style="color:#c0392b">${esc(aviso)}</span>` : '');
 }
 
 function addDayForm(data) {
@@ -1991,18 +2038,18 @@ function addDayForm(data) {
   card.innerHTML = `
     <div class="day-form-header">
       <h5>${esc(d.dia)} ${esc(d.fecha)}</h5>
-      <button class="btn-remove-day" onclick="this.closest('.day-form-card').remove()">&times;</button>
+      <button class="btn-remove-day" onclick="this.closest('.day-form-card').remove(); actualizarFechasMenu()">&times;</button>
     </div>
     <div class="form-row">
       <div class="form-group" style="max-width:160px">
         <label>Dia</label>
-        <select class="df-dia">
+        <select class="df-dia" onchange="actualizarFechasMenu()">
           ${['Lunes','Martes','Miercoles','Jueves','Viernes'].map(x => `<option ${d.dia===x?'selected':''}>${x}</option>`).join('')}
         </select>
       </div>
       <div class="form-group" style="max-width:100px">
         <label>Fecha #</label>
-        <input type="number" class="df-fecha" min="1" max="31" value="${esc(d.fecha)}" />
+        <input type="number" class="df-fecha" value="${esc(d.fecha)}" readonly tabindex="-1" title="Sale de la fecha del primer dia" style="background:#f2f2f2" />
       </div>
     </div>
     <div class="form-row">
@@ -2023,20 +2070,25 @@ function addDayForm(data) {
       <div class="form-group"><label>Postre</label><input type="text" class="df-postre" placeholder="Ej: Gelatina frutal" value="${esc(d.postre)}" /></div>
     </div>`;
   c.appendChild(card);
+  if (!data) actualizarFechasMenu();
 }
 
 async function guardarMenu() {
-  const mes = document.getElementById('adminMes').value;
+  const inicio = document.getElementById('adminInicio').value;
   const semana = parseInt(document.getElementById('adminSemana').value);
-  const anio = parseInt(document.getElementById('adminAnio').value);
   const cards = document.querySelectorAll('.day-form-card');
   if (!cards.length) { showToast('Agrega al menos un dia'); return; }
+  const nombres = [...cards].map(card => card.querySelector('.df-dia').value);
+  const aviso = validarSemanaMenu(inicio, nombres, new Date());
+  if (aviso) { actualizarFechasMenu(); alert('No se guardo el menu.\n\n' + aviso); return; }
+  const { mes, mesNum, anio } = datosMesMenu(inicio);
+  const fechas = fechasDiasMenu(inicio, nombres);
 
   const dias = [];
   let valid = true;
-  cards.forEach(card => {
-    const dia = card.querySelector('.df-dia').value;
-    const fecha = parseInt(card.querySelector('.df-fecha').value) || 1;
+  cards.forEach((card, i) => {
+    const dia = nombres[i];
+    const fecha = fechas[i];
     const entrada = card.querySelector('.df-entrada').value.trim();
     const platoFuerte = card.querySelector('.df-plato').value.trim();
     const complemento = card.querySelector('.df-comp').value.trim();
@@ -2049,7 +2101,7 @@ async function guardarMenu() {
   });
   if (!valid) { showToast('Llena los campos obligatorios'); return; }
 
-  menuData = { mes, mesNum: MONTH_NAMES.indexOf(mes) + 1, semana, anio, dias };
+  menuData = { mes, mesNum, semana, anio, dias };
 
   // Los pedidos se guardan por semana: al publicar una semana nueva no se borra nada
   quantities = {}; selections = {}; sideSel = {}; horaSel = {}; horaCambiada = {};
@@ -2635,11 +2687,9 @@ function enVentanaHoy() { const t = new Date().getTime(); return t >= VENTANA_HO
 function diaYaPaso(diaNombre) {
   const menuDia = menuData.dias?.find(d => d.dia === diaNombre);
   if (!menuDia) return true;
-  let mesIdx = MONTH_NAMES.indexOf(menuData.mes);
-  if (mesIdx === -1) return true;
-  const firstDate = menuData.dias[0]?.fecha || menuDia.fecha;
-  if (menuDia.fecha < firstDate) mesIdx = mesIdx < 11 ? mesIdx + 1 : 0;
-  const fechaDia = new Date(menuData.anio, mesIdx, menuDia.fecha);
+  // Si el menu es de diciembre, los dias de enero son del anio siguiente (fechaDiaMenu)
+  const fechaDia = fechaDiaMenu(menuData, menuDia);
+  if (!fechaDia) return true;
   const ahora = new Date();
   const hoy = new Date(ahora); hoy.setHours(0,0,0,0);
   fechaDia.setHours(0,0,0,0);
@@ -3196,9 +3246,9 @@ function getISOWeek(d) {
 }
 function menuMatchesThisWeek() {
   if (!menuData.dias || !menuData.dias.length || !menuData.mes || !menuData.anio) return false;
-  const mesIdx = MONTH_NAMES.indexOf(menuData.mes);
-  if (mesIdx === -1) return false;
-  const menuWeek = getISOWeek(new Date(menuData.anio, mesIdx, menuData.dias[0].fecha));
+  const ini = fechaDiaMenu(menuData, menuData.dias[0]);
+  if (!ini) return false;
+  const menuWeek = getISOWeek(ini);
   const thisWeek = getISOWeek(new Date());
   return menuWeek.year === thisWeek.year && menuWeek.week === thisWeek.week;
 }
