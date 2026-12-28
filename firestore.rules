@@ -63,8 +63,11 @@ service cloud.firestore {
         ? (request.time.dayOfWeek() == 1 ? 7 : request.time.dayOfWeek() - 1)
         : request.time.dayOfWeek();
     }
+    function nombreDia(dow) {
+      return ['Lunes', 'Martes', 'Miercoles', 'Jueves', 'Viernes', 'Sabado', 'Domingo'][dow - 1];
+    }
     function hoyNombre() {
-      return ['Lunes', 'Martes', 'Miercoles', 'Jueves', 'Viernes', 'Sabado', 'Domingo'][mxDow() - 1];
+      return nombreDia(mxDow());
     }
 
     function catalogo() {
@@ -88,6 +91,22 @@ service cloud.firestore {
     // Al borrar el pedido completo, no puede incluir el dia de hoy
     function noQuitaHoy() {
       return menuEsFuturo() || ventanaEspecialHoy() || !(hoyNombre() in resource.data.detalle);
+    }
+
+    // Menu que se guarda (7 dic 2026, se capturo mal el mes dos semanas seguidas):
+    // el mes y el anio son los del primer dia, ese dia cae en el dia de la semana que dice,
+    // el nombre del mes coincide con mesNum y la semana no ya paso (primer dia + 7 dias > ahora).
+    // Los dias con numero menor al del primer dia son del mes siguiente (dic -> ene del anio + 1);
+    // las reglas solo usan el primer dia, asi que el cruce de anio no les afecta.
+    function menuValido() {
+      let m = request.resource.data;
+      return m.mesNum is int && m.mesNum >= 1 && m.mesNum <= 12
+        && m.anio is int && m.dias is list && m.dias.size() > 0 && m.dias.size() <= 7
+        && m.dias[0].fecha is int
+        && m.mes == ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto',
+                     'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'][m.mesNum - 1]
+        && nombreDia(timestamp.date(m.anio, m.mesNum, m.dias[0].fecha).dayOfWeek()) == m.dias[0].dia
+        && timestamp.date(m.anio, m.mesNum, m.dias[0].fecha) + duration.value(7, 'd') > request.time;
     }
 
     // La semana 'AAAA-MM-DD' es la del menu publicado (fecha de su primer dia)
@@ -162,7 +181,7 @@ service cloud.firestore {
     match /config/{doc} {
       allow read: if (signedIn() && doc in ['menu', 'catalogo'])
         || (isAdmin() && doc == 'cortesias');
-      allow write: if (doc == 'menu' && isAdmin())
+      allow write: if (doc == 'menu' && isAdmin() && menuValido())
         || (doc in ['cortesias', 'catalogo'] && isSuper());
     }
 

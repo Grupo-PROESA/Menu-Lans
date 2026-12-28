@@ -47,6 +47,15 @@ Los PIN viven en Firestore `config/secrets` y se validan en `firestore.rules` al
 - **Excepción de una sola vez (2 nov 2026):** ese día, de 9:00 a 12:30, se pudo pedir y cancelar la
   comida del mismo día por un problema con el menú. Pedido de Talento Humano (Axel Ávila). Queda en
   `ventanaEspecialHoy()` (`firestore.rules`) y `enVentanaHoy()` (`index.html`), ya sin efecto.
+- **Mes del menú = mes del primer día (7 dic 2026).** El panel ADMIN ya no pide Mes ni Año: se elige
+  la fecha del primer día (normalmente el lunes) y de ahí salen `mes`, `mesNum`, `anio` y el número de
+  cada día. Un día con número menor que el del primer día es del mes siguiente; si el menú es de
+  diciembre, es de enero del año siguiente (la semana del 28 dic 2026 al 1 ene 2027). No se guarda si
+  el primer día no cae en el día de la semana que dice, si la semana ya pasó o si empieza en más de un
+  mes; `firestore.rules` (`menuValido()`) rechaza lo mismo al escribir `config/menu`. Motivo: el
+  30 nov y el 7 dic de 2026 se capturó mal el mes, la app marcó los días como "Ya no disponible" y
+  nadie pudo pedir hasta corregirlo a mano en Firestore. Las fechas del menú en `index.html` salen de
+  `fechaDiaMenu()` (bloque *FECHAS DEL MENU*).
 - **Hora en que pasa:** el turno de día elige por día una hora de 12:30 a 22:00, cada media hora
   (`HORARIOS_RECOGER`, pedido de Talento Humano del 7 oct 2026).
 - **Pedidos por semana que no se borran:** cada semana queda guardada y el panel elige la semana.
@@ -67,7 +76,8 @@ No ofrece datos a otras apps (ver `docs/contrato.md`). Lo que **consume**:
 - Reglas de acceso a los datos: `firestore.rules` (`firebase deploy --only firestore:rules`).
 - Entrada desde el Gestor: `functions/index.js` (Cloud Function `ssoCallback`, Node 22, 2nd gen).
 - Carga del catálogo y turnos nocturnos: `setup/cargar_catalogo.mjs`, `setup/marcar_nocturnos.mjs`.
-- Pruebas: `tests/rules.test.js` (reglas, emulador de Firestore) y `tests/ventana-hoy.test.js`.
+- Pruebas: `tests/rules.test.js` (reglas, emulador de Firestore), `tests/ventana-hoy.test.js` y
+  `tests/fechas-menu.test.js` (fechas del menú en la página; corre sin emulador con `node --test`).
 - Publicación: GitHub Pages publica `main` solo. La Function y las reglas se despliegan a mano con
   firebase CLI (ver README, sección 6).
 
